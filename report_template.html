@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Graham Screener</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #fff; --text: #1d1d1b; --muted: #6b6b66; --line: #e4e4df;
+    --pass: #1f8a4c; --fail: #d9d9d3; --accent: #2b5fd9; --hover: #f1f1ec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141413; --panel: #1d1d1b; --text: #ececea; --muted: #9a9a94; --line: #33332f;
+      --pass: #3fbf74; --fail: #3a3a36; --accent: #7aa2ff; --hover: #262624;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { padding: 24px 32px 8px; }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  .sub { color: var(--muted); }
+  .tiles { display: flex; gap: 12px; padding: 12px 32px; flex-wrap: wrap; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; min-width: 140px; }
+  .tile b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .tile span { color: var(--muted); font-size: 12px; }
+  .controls { display: flex; gap: 16px; padding: 8px 32px 12px; align-items: center; flex-wrap: wrap; }
+  .controls label { color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  input[type=search], select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; }
+  .wrap { padding: 0 32px 32px; overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  th, td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  th { position: sticky; top: 0; background: var(--panel); cursor: pointer; user-select: none; font-weight: 600; font-size: 12px; color: var(--muted); }
+  th.sorted { color: var(--text); }
+  th:first-child, td:first-child, th.left, td.left { text-align: left; }
+  tbody tr:hover { background: var(--hover); }
+  td.ticker a { color: var(--accent); text-decoration: none; font-weight: 600; }
+  .score { display: inline-block; min-width: 42px; text-align: center; padding: 2px 6px; border-radius: 4px; font-weight: 600; color: #fff; }
+  .dots { display: inline-flex; gap: 3px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--fail); }
+  .dot.on { background: var(--pass); }
+  td.pass { color: var(--pass); font-weight: 600; }
+  .na { color: var(--muted); }
+  footer { padding: 0 32px 32px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Graham Screener</h1>
+  <div class="sub" id="sub"></div>
+</header>
+<div class="tiles" id="tiles"></div>
+<div class="controls">
+  <input type="search" id="q" placeholder="Buscar ativo…">
+  <label>Nota mínima
+    <select id="minScore"></select>
+  </label>
+  <label>Liquidez mínima (2 meses)
+    <select id="minLiq">
+      <option value="0">Qualquer</option>
+      <option value="100000">R$ 100 mil/dia</option>
+      <option value="1000000" selected>R$ 1 mi/dia</option>
+      <option value="10000000">R$ 10 mi/dia</option>
+    </select>
+  </label>
+  <span class="sub" id="count"></span>
+</div>
+<div class="wrap"><table>
+  <thead><tr id="head"></tr></thead>
+  <tbody id="body"></tbody>
+</table></div>
+<footer>
+  Fonte: fundamentus.com.br/resultado.php. Cada critério atendido vale 1,25 ponto; valores ausentes não contam.
+  Células verdes atendem ao critério. Passe o mouse sobre as bolinhas para ver quais critérios o ativo atende.
+</footer>
+<script>
+const DATA = /*DATA*/null;
+
+const nf = (d) => new Intl.NumberFormat("pt-BR", { minimumFractionDigits: d, maximumFractionDigits: d });
+const fmt = {
+  num: (v) => nf(2).format(v),
+  pct: (v) => nf(1).format(v) + "%",
+  money: (v) => {
+    const a = Math.abs(v);
+    if (a >= 1e9) return "R$ " + nf(1).format(v / 1e9) + " bi";
+    if (a >= 1e6) return "R$ " + nf(1).format(v / 1e6) + " mi";
+    if (a >= 1e3) return "R$ " + nf(0).format(v / 1e3) + " mil";
+    return "R$ " + nf(0).format(v);
+  },
+};
+
+// key, label, format, criterion index (or null)
+const COLS = [
+  ["ticker", "Ativo", null, null],
+  ["score", "Nota", null, null],
+  ["criteria", "Critérios", null, null],
+  ["price", "Cotação", fmt.num, null],
+  ["pl", "P/L", fmt.num, 6],
+  ["pvp", "P/VP", fmt.num, 5],
+  ["dy", "DY", fmt.pct, 7],
+  ["roe", "ROE", fmt.pct, 2],
+  ["current_ratio", "Liq. corr.", fmt.num, 1],
+  ["net_debt_equity", "Dív.líq./PL", fmt.num, 3],
+  ["revenue_growth_5y", "Cresc. receita 5a", fmt.pct, 4],
+  ["equity", "Patrim. líq.", fmt.money, 0],
+  ["net_margin", "Marg. líq.", fmt.pct, null],
+  ["roic", "ROIC", fmt.pct, null],
+  ["ev_ebit", "EV/EBIT", fmt.num, null],
+  ["liquidity_2m", "Liq. 2m/dia", fmt.money, null],
+];
+
+let sortKey = "score", sortDir = -1;
+const $ = (id) => document.getElementById(id);
+
+function scoreColor(s) {
+  // 0 -> red, 10 -> green
+  const h = Math.round((s / 10) * 130);
+  return `hsl(${h} 55% 40%)`;
+}
+
+function init() {
+  $("sub").textContent = `${DATA.stocks.length} ativos negociados · dados de ${DATA.date.split("-").reverse().join("/")}`;
+  for (let s = 0; s <= 10; s += 1.25) {
+    const o = document.createElement("option");
+    o.value = s; o.textContent = nf(2).format(s);
+    if (s === 0) o.selected = true;
+    $("minScore").append(o);
+  }
+  const tiles = [
+    [DATA.stocks.filter((s) => s.score === 10).length, "com nota 10"],
+    [DATA.stocks.filter((s) => s.score >= 7.5).length, "com nota ≥ 7,5"],
+    [nf(2).format(DATA.stocks.reduce((a, s) => a + s.score, 0) / DATA.stocks.length), "nota média"],
+  ];
+  $("tiles").innerHTML = tiles.map(([v, l]) => `<div class="tile"><b>${v}</b><span>${l}</span></div>`).join("");
+  $("head").innerHTML = COLS.map(([k, l]) => `<th data-k="${k}" class="${k === "criteria" ? "left" : ""}">${l}</th>`).join("");
+  $("head").addEventListener("click", (e) => {
+    const k = e.target.dataset.k;
+    if (!k || k === "criteria") return;
+    sortDir = k === sortKey ? -sortDir : (k === "ticker" ? 1 : -1);
+    sortKey = k;
+    render();
+  });
+  for (const id of ["q", "minScore", "minLiq"]) $(id).addEventListener("input", render);
+  render();
+}
+
+function render() {
+  const q = $("q").value.trim().toUpperCase();
+  const minScore = +$("minScore").value, minLiq = +$("minLiq").value;
+  const rows = DATA.stocks
+    .filter((s) => s.score >= minScore && (s.liquidity_2m ?? 0) >= minLiq && (!q || s.ticker.includes(q)))
+    .sort((a, b) => {
+      const x = a[sortKey], y = b[sortKey];
+      if (x == null) return 1;
+      if (y == null) return -1;
+      const c = typeof x === "string" ? x.localeCompare(y) : x - y;
+      return c * sortDir || (b.liquidity_2m ?? 0) - (a.liquidity_2m ?? 0);
+    });
+  $("count").textContent = `${rows.length} exibidos`;
+  for (const th of $("head").children) {
+    th.classList.toggle("sorted", th.dataset.k === sortKey);
+    const base = COLS.find((c) => c[0] === th.dataset.k)[1];
+    th.textContent = base + (th.dataset.k === sortKey ? (sortDir > 0 ? " ▲" : " ▼") : "");
+  }
+  $("body").innerHTML = rows.map((s) => "<tr>" + COLS.map(([k, , f, ci]) => {
+    if (k === "ticker")
+      return `<td class="ticker"><a href="https://www.fundamentus.com.br/detalhes.php?papel=${s.ticker}" target="_blank" rel="noopener">${s.ticker}</a></td>`;
+    if (k === "score")
+      return `<td><span class="score" style="background:${scoreColor(s.score)}">${nf(2).format(s.score)}</span></td>`;
+    if (k === "criteria")
+      return `<td class="left"><span class="dots">${s.passed.map((p, i) =>
+        `<span class="dot${p ? " on" : ""}" title="${DATA.criteria[i]}: ${p ? "atende" : "não atende"}"></span>`).join("")}</span></td>`;
+    const v = s[k];
+    if (v == null) return `<td class="na">–</td>`;
+    const pass = ci != null && s.passed[ci];
+    return `<td class="${pass ? "pass" : ""}">${f(v)}</td>`;
+  }).join("") + "</tr>").join("");
+}
+
+init();
+</script>
+</body>
+</html>
